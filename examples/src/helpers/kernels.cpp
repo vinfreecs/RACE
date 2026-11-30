@@ -902,3 +902,46 @@ void plain_spmv_block(sparsemat *mat, densemat *x) {
     }
   }
 }
+
+template <int B>
+inline void PLAIN_SPMV_BLOCK(sparsemat *mat, const double *xin, double *xout) {
+#pragma omp parallel for schedule(static)
+  for (int row = 0; row < mat->nrows; ++row) {
+    BLOCK_ROWS<B>(mat, xin, xout, row, row + 1);
+  }
+}
+
+// all block sizes that get their own compiled kernels; add a size here
+#define BLOCK_SIZES(ENTRY)                                                     \
+  ENTRY(1) ENTRY(2) ENTRY(3) ENTRY(4) ENTRY(5) ENTRY(6) ENTRY(7) ENTRY(8)
+
+#define BLOCK_KERNEL_ENTRY(B)                                                  \
+  {B, &MAT_SPMV_KERNEL_BLOCK<B>, &PLAIN_SPMV_BLOCK<B>},
+
+const blockKernel blockKernels[] = {BLOCK_SIZES(BLOCK_KERNEL_ENTRY)};
+
+const blockKernel *getBlockKernel(int b) {
+  const int numKernels = sizeof(blockKernels) / sizeof(blockKernels[0]);
+  for (int i = 0; i < numKernels; ++i) {
+    if (blockKernels[i].block_size == b) {
+      return &blockKernels[i];
+    }
+  }
+  return NULL;
+}
+
+void matPowerBlock(sparsemat *A, int power, densemat *x,
+                   const blockKernel *kernel) {
+  RACE::Interface *ce = A->ce;
+  ENCODE_TO_VOID(A, NULL, x);
+  int race_power_id = ce->registerFunction(kernel->race, voidArg, power);
+  {
+    ce->executeFunction(race_power_id);
+  }
+  DELETE_ARG();
+}
+
+void plain_spmv_block(sparsemat *mat, densemat *x, const blockKernel *kernel) {
+  const size_t n = (size_t)mat->block_size * mat->nrows;
+  kernel->spmv(mat, x->val, x->val + n);
+}

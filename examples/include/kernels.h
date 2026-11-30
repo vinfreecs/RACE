@@ -57,6 +57,19 @@ void matPowerBCSR(sparsemat* A, int power, densemat *x);
 void matPowerBlock(sparsemat* A, int power, densemat *x);
 void plain_spmv_block(sparsemat* mat, densemat* x);
 
+//block kernels of one compile-time block size; picked once with getBlockKernel(b)
+struct blockKernel
+{
+    int block_size;
+    void (*race)(int start, int end, int pow, int numa_domain, void* args);
+    void (*spmv)(sparsemat* mat, const double* xin, double* xout);
+};
+
+//NULL if b is not in BLOCK_SIZES (kernels.cpp)
+const blockKernel* getBlockKernel(int b);
+void matPowerBlock(sparsemat* A, int power, densemat *x, const blockKernel* kernel);
+void plain_spmv_block(sparsemat* mat, densemat* x, const blockKernel* kernel);
+
 struct splitHandle
 {
     sparsemat* U;

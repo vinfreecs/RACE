@@ -5,7 +5,8 @@
 //blocks not counted), so they compare directly with mtxPower on the same file. "SpMV power perf." = plain BCSR
 //SpMV, "RACE power perf." = BCSR + RACE, so the RACE/SpMV ratio of this binary is BCSR + RACE vs BCSR SpMV.
 //Validation compares A^p x against point CRS SpMV in the original numbering.
-//Environment: MTXPOWER_BLOCK_SIZE (default 3), MTXPOWER_ITERS (as mtxPower).
+//Environment: MTXPOWER_BLOCK_SIZE (default 3), MTXPOWER_ITERS (as mtxPower), MTXPOWER_BLOCK_TABLE=1 (kernels from
+//getBlockKernel(b) instead of the b = 2, 3 / generic choice).
 #include <stdio.h>
 #include <stdlib.h>
 #include <omp.h>
@@ -21,6 +22,30 @@
 #include "kernels.h"
 #include "timer.h"
 #include <algorithm>
+
+static void runPower(sparsemat* mat, int power, densemat* x, const blockKernel* kernel)
+{
+    if(kernel)
+    {
+        matPowerBlock(mat, power, x, kernel);
+    }
+    else
+    {
+        matPowerBlock(mat, power, x);
+    }
+}
+
+static void runSpmv(sparsemat* mat, densemat* x, const blockKernel* kernel)
+{
+    if(kernel)
+    {
+        plain_spmv_block(mat, x, kernel);
+    }
+    else
+    {
+        plain_spmv_block(mat, x);
+    }
+}
 
 int main(const int argc, char * argv[])
 {
@@ -41,7 +66,18 @@ int main(const int argc, char * argv[])
     printf("block size = %d\n", b);
     const char* genEnv = getenv("MTXPOWER_BLOCK_GENERIC");
     const bool templated = (b == 2 || b == 3) && !(genEnv && atoi(genEnv) != 0);
-    printf("block kernel = %s\n", templated ? "templated" : "generic");
+    const char* tableEnv = getenv("MTXPOWER_BLOCK_TABLE");
+    const blockKernel* kernel = NULL;   //NULL: the b = 2, 3 / generic choice inside matPowerBlock
+    if(tableEnv && atoi(tableEnv) != 0)
+    {
+        kernel = getBlockKernel(b);
+        if(!kernel)
+        {
+            printf("No compiled block kernel for block size %d\n", b);
+            return 1;
+        }
+    }
+    printf("block kernel = %s\n", kernel ? "table" : (templated ? "templated" : "generic"));
 
     sparsemat* mat = new sparsemat;
     printf("Reading matrix file\n");
@@ -107,7 +143,7 @@ int main(const int argc, char * argv[])
     START_TIMER(matPower_init);
     for(int iter=0; iter<10; ++iter)
     {
-        matPowerBlock(mat, power, xRACE);
+        runPower(mat, power, xRACE, kernel);
     }
     STOP_TIMER(matPower_init);
     double initTime = GET_TIMER(matPower_init);
@@ -142,7 +178,7 @@ int main(const int argc, char * argv[])
             for(int pow=0; pow<power; ++pow)
             {
                 densemat *x = xTRAD_perf->view(pow,pow);
-                plain_spmv_block(mat, x);
+                runSpmv(mat, x, kernel);
             }
         }
         STOP_TIMER(spmvPower);
@@ -171,7 +207,7 @@ int main(const int argc, char * argv[])
     START_TIMER(matPower);
     for(int iter=0; iter<iterations; ++iter)
     {
-        matPowerBlock(mat, power, xRACE);
+        runPower(mat, power, xRACE, kernel);
     }
     STOP_TIMER(matPower);
 #ifdef LIKWID_PERFMON
@@ -196,7 +232,7 @@ int main(const int argc, char * argv[])
         //one BCSR + RACE power, mapped back: new node i holds old node finalPerm[i]
         xRACE->setVal(0);
         xRACE_0->setVal(initVal);
-        matPowerBlock(mat, power, xRACE);
+        runPower(mat, power, xRACE, kernel);
         densemat* xMapped = new densemat(NROWS, power+1);
         const int nnodes = mat->nrows;
 #pragma omp parallel for schedule(static)
