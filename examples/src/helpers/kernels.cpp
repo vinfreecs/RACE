@@ -783,6 +783,8 @@ void matPowerBCSR(sparsemat *A, int power, densemat *x) {
 // BCSR kernels: mat->nrows = node rows, mat->col = block columns, mat->val =
 // row-major B x B blocks; x holds point vectors (B*nrows values per power).
 // B is a template parameter so the B row sums stay in registers.
+// BLOCK_VARIANT (set per executable in CMakeLists.txt): not set = one FMA chain
+// per row, 1 = sum inside the block first, 2 = omp simd reduction.
 template <int B>
 inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
                        int start, int end) {
@@ -792,15 +794,27 @@ inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
     for (int r = 0; r < B; ++r) {
       tmp[r] = 0;
     }
+#if BLOCK_VARIANT == 2
+#pragma omp simd reduction(+ : tmp)
+#endif
     for (int idx = mat->rowPtr[row]; idx < mat->rowPtr[row + 1]; ++idx) {
       const double *a = mat->val + (size_t)B * B * idx;
       const double *xb = xin + (size_t)B * mat->col[idx];
 #pragma unroll
       for (int r = 0; r < B; ++r) {
+#if BLOCK_VARIANT == 1
+        double sum = a[r * B] * xb[0];
+#pragma unroll
+        for (int c = 1; c < B; ++c) {
+          sum += a[r * B + c] * xb[c];
+        }
+        tmp[r] += sum;
+#else
 #pragma unroll
         for (int c = 0; c < B; ++c) {
           tmp[r] += a[r * B + c] * xb[c];
         }
+#endif
       }
     }
 #pragma unroll
