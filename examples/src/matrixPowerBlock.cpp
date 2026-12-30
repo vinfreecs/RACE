@@ -22,6 +22,28 @@
 #include "timer.h"
 #include <algorithm>
 
+//Compares each power with the reference, relative to the largest value of that power: A^p x grows with p, so an
+//absolute tolerance fails from rounding alone when the kernel adds in another order.
+static bool checkPowers(const densemat* ref, const densemat* x, double tol)
+{
+    bool ok = true;
+    const size_t nrows = ref->nrows;
+    for(int pow=0; pow<ref->ncols; ++pow)
+    {
+        double maxDev = 0, maxVal = 0;
+        for(size_t j=pow*nrows; j<(pow+1)*nrows; ++j)
+        {
+            const double dev = fabs(ref->val[j] - x->val[j]);
+            maxDev = std::max(maxDev, dev);
+            ok = ok && (dev == dev);    //false for NaN
+            maxVal = std::max(maxVal, fabs(ref->val[j]));
+        }
+        ok = ok && (maxDev <= tol*maxVal);
+        printf("power %d: max dev / max value = %e\n", pow, (maxVal > 0) ? maxDev/maxVal : maxDev);
+    }
+    return ok;
+}
+
 int main(const int argc, char * argv[])
 {
 #ifdef LIKWID_PERFMON
@@ -233,7 +255,7 @@ int main(const int argc, char * argv[])
         printf("BCSR vs point CRS (original numbering): max abs dev = %e, max rel dev = %e, bit-identical %lld of %lld (%.4f %%)\n",
                maxAbs, maxRel, nExact, nTotal, 100.0*nExact/(double)nTotal);
         findMaxDeviations(xRef, xMapped);
-        bool flag = checkEqual(xRef, xMapped, param.tol);
+        bool flag = checkPowers(xRef, xMapped, 1e-10);
         if(!flag)
         {
             printf("Power calculation failed\n");
