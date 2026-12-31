@@ -784,7 +784,60 @@ void matPowerBCSR(sparsemat *A, int power, densemat *x) {
 // row-major B x B blocks; x holds point vectors (B*nrows values per power).
 // B is a template parameter so the B row sums stay in registers.
 // BLOCK_VARIANT (set per executable in CMakeLists.txt): not set = one FMA chain
-// per row, 1 = sum inside the block first, 2 = omp simd reduction.
+// per row, 1 = sum inside the block first, 2 = omp simd reduction,
+// 3 = one sum per row and column of the block (Dane Lacey).
+#if BLOCK_VARIANT == 3
+template <int B>
+inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
+                       int start, int end) {
+  const size_t BB = B * B; // 64-bit: BB * idx can exceed 2^31
+  // a row of 3 or 7 plus one value times zero fills whole vectors
+  const int W = (B % 4 == 3) ? B + 1 : B;
+  for (int row = start; row < end; ++row) {
+    double sum[B][W] = {};
+#pragma nounroll
+    for (int idx = mat->rowPtr[row]; idx < mat->rowPtr[row + 1]; ++idx) {
+      const double *a = mat->val + BB * idx;
+      const double *x = xin + (size_t)B * mat->col[idx];
+      const double *xlast = x;
+
+      // B = 3: x0 = {x[0] x[1] x[2] 0}, x1 = {0 x[0] x[1] x[2]}
+      double x0[W], x1[W];
+      if (W != B) {
+        x0[W - 1] = 0;
+        x1[0] = 0;
+#pragma unroll
+        for (int c = 0; c < B; ++c) {
+          x0[c] = x[c];
+          x1[c + W - B] = x[c];
+        }
+        x = x0;
+        xlast = x1;
+      }
+
+#pragma unroll
+      for (int r = 0; r < B - 1; ++r) {
+#pragma omp simd
+        for (int c = 0; c < W; ++c) {
+          sum[r][c] += a[r * B + c] * x[c];
+        }
+      }
+      // last row: the last W values of the block, never reads past its end
+#pragma omp simd
+      for (int c = 0; c < W; ++c) {
+        sum[B - 1][c] += a[BB - W + c] * xlast[c];
+      }
+    }
+    for (int r = 0; r < B; ++r) {
+      double total = 0;
+      for (int c = 0; c < W; ++c) {
+        total += sum[r][c];
+      }
+      xout[(size_t)B * row + r] = total;
+    }
+  }
+}
+#else
 template <int B>
 inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
                        int start, int end) {
@@ -823,6 +876,7 @@ inline void BLOCK_ROWS(sparsemat *mat, const double *xin, double *xout,
     }
   }
 }
+#endif
 
 template <int B>
 inline void MAT_SPMV_KERNEL_BLOCK(int start, int end, int pow, int numa_domain,
